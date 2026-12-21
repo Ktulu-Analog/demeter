@@ -21,6 +21,7 @@
 // ============================================================================
 
 import type { Settings } from '../components/Modals';
+import { getInvoke } from '../tauriBridge';
 
 /** Clé d'un serveur : l'URL pour un MCP distant, « stdio:<id> » pour un MCP local. */
 export const stdioKey = (id: string) => `stdio:${id}`;
@@ -72,9 +73,7 @@ export function withoutConsent(s: Settings, keys: string[]): Settings {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const invoke = (): ((cmd: string, args?: any) => Promise<any>) | undefined => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const w = window as any;
-  return w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke;
+  return getInvoke();
 };
 
 /** Enregistre l'empreinte du serveur stdio (autorisation). Lève en cas d'échec. */

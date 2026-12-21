@@ -1,6 +1,6 @@
 {
   "name": "demeter-frontend",
-  "version": "2.4.7",
+  "version": "2.4.8",
   "private": true,
   "dependencies": {
     "@fontsource/dm-sans": "^5.3.0",
@@ -8,15 +8,17 @@
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/sora": "^5.3.0",
     "@fontsource/ubuntu": "^5.3.0",
+    "@tauri-apps/api": "~2.11.0",
     "ajv": "^8.17.1",
     "docx": "^9.1.1",
+    "dompurify": "^3.5.2",
     "echarts": "^6.1.0",
-    "katex": "^0.16.47",
-    "mermaid": "^11.4.1",
+    "katex": "^0.19.1",
+    "mermaid": "^13.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.0.1",
-    "rehype-katex": "^7.0.0",
+    "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.0",
     "remark-math": "^6.0.0"
   },
@@ -24,14 +26,17 @@
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^6.0.0",
+    "jsdom": "^28.1.0",
     "typescript": "^5.5.3",
-    "vite": "^8.0.12"
+    "vite": "^8.0.12",
+    "vitest": "^5.1.2"
   },
   "scripts": {
     "dev": "vite --port 3010",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "browserslist": {
     "production": [
@@ -42,5 +47,13 @@
     "development": [
       "last 1 chrome version"
     ]
+  },
+  "overrides": {
+    "rehype-katex": {
+      "katex": "$katex"
+    },
+    "micromark-extension-math": {
+      "katex": "$katex"
+    }
   }
 }

@@ -47,6 +47,7 @@ use tracing::{error, info, warn};
 use crate::{
     db::Database,
     extract::extract_text_async,
+    mcp_guard::{self, LoopGuard},
     models::*,
     rag::{
         self as rag, albert_base, build_system_with_rag, chunks_to_context,
@@ -225,6 +226,74 @@ Quand un outil MCP retourne une image (screenshot, capture, etc.), l'image est D
 - Etre direct et factuel sur ce que l'image contient
 ──────────────────────────────────────────
 "#;
+
+/// Consigne ajoutée au dernier résultat d'outil quand la limite de tours est atteinte.
+const LAST_TURN_NOTICE: &str = "\n\n[Demeter] Limite d'appels d'outils atteinte pour cette \
+réponse. N'appelle plus aucun outil : rédige maintenant ta réponse à partir de ce qui a déjà \
+été récupéré, et indique clairement à l'utilisateur ce que tu n'as pas pu consulter ou vérifier.";
+
+/// Ajoute [`LAST_TURN_NOTICE`] au dernier message `tool`. Le rôle `system` n'est pas utilisé :
+/// certains fournisseurs le refusent ailleurs qu'en tête de conversation, et `user` après
+/// `tool` est refusé par d'autres. `false` si aucun résultat d'outil n'est exploitable.
+fn mark_last_turn(messages: &mut [Value]) -> bool {
+    let Some(msg) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+    else {
+        return false;
+    };
+    match msg.get("content").and_then(Value::as_str) {
+        Some(cur) => {
+            let merged = format!("{cur}{LAST_TURN_NOTICE}");
+            msg["content"] = json!(merged);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Charge d'un tour de la boucle d'outils. Au dernier tour, `tool_choice` vaut `none` : le
+/// modèle doit conclure au lieu de rappeler un outil.
+fn loop_request_payload(
+    model: &str,
+    messages: &[Value],
+    max_tokens: u64,
+    tools: &[Value],
+    last_turn: bool,
+) -> Value {
+    json!({
+        "model":       model,
+        "messages":    messages,
+        "stream":      false,
+        "max_tokens":  max_tokens,
+        "tools":       tools,
+        "tool_choice": if last_turn { "none" } else { "auto" },
+    })
+}
+
+/// Réponse SSE qui ne porte que `text` (même format que la réponse finale du modèle) :
+/// l'interface ne lit que des flux SSE, un JSON simple lui donnerait une bulle vide.
+fn sse_text_response(text: &str) -> Response {
+    let mut chunks: Vec<Bytes> = Vec::new();
+    for piece in text.chars().collect::<Vec<_>>().chunks(20) {
+        let piece: String = piece.iter().collect();
+        let delta =
+            json!({ "choices": [{ "delta": { "content": piece }, "finish_reason": null }] });
+        chunks.push(Bytes::from(format!("data: {delta}\n\n")));
+    }
+    chunks.push(Bytes::from("data: [DONE]\n\n"));
+    axum::response::Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+        .header("Cache-Control", "no-cache")
+        .header("X-Accel-Buffering", "no")
+        .body(axum::body::Body::from_stream(futures::stream::iter(
+            chunks.into_iter().map(Ok::<Bytes, std::io::Error>),
+        )))
+        .unwrap()
+        .into_response()
+}
 
 fn default_system() -> String {
     format!(
@@ -1177,6 +1246,26 @@ async fn chat(State(state): State<Arc<AppState>>, Json(mut req): Json<ChatReques
     if !mcp_tools.is_empty() {
         let mut loop_messages = messages_payload.clone();
         let max_turns = config::mcp_max_turns();
+        let mut guard = LoopGuard::new(mcp_guard::Limits::new(
+            config::mcp_max_calls_per_turn(),
+            config::mcp_max_result_chars(),
+            config::mcp_budget_secs(),
+        ));
+        // Outils réellement annoncés au modèle, et schéma de leurs paramètres : un appel n'est
+        // exécuté que pour un outil de cette liste, avec des arguments conformes.
+        let advertised: std::collections::HashSet<String> = mcp_tools
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        let schemas: std::collections::HashMap<String, Value> = mcp_tools
+            .iter()
+            .filter_map(|t| {
+                Some((
+                    t["function"]["name"].as_str()?.to_string(),
+                    t["function"]["parameters"].clone(),
+                ))
+            })
+            .collect();
         let sync_client = Client::builder()
             .timeout(config::timeout_llm_sync())
             .use_rustls_tls()
@@ -1186,14 +1275,21 @@ async fn chat(State(state): State<Arc<AppState>>, Json(mut req): Json<ChatReques
 
         let mut pending_sse_events: Vec<bytes::Bytes> = Vec::new();
         for turn in 0..max_turns {
-            let loop_payload = json!({
-                "model":      req.model,
-                "messages":   loop_messages,
-                "stream":     false,
-                "max_tokens": config::llm_max_tokens(),
-                "tools":      mcp_tools,
-                "tool_choice": "auto",
-            });
+            guard.begin_turn();
+            // Dernier tour (ou arrêt anticipé : budget de temps épuisé, ou stagnation sur des appels
+            // en doublon ou rejetés) : plus d'appel d'outil possible, le modèle doit conclure avec
+            // ce qu'il a récupéré, au lieu de laisser l'utilisateur sans réponse.
+            let last_turn = guard.is_last_turn(turn, max_turns);
+            if last_turn && !mark_last_turn(&mut loop_messages) {
+                warn!("MCP: dernier tour sans résultat d'outil à annoter");
+            }
+            let loop_payload = loop_request_payload(
+                &req.model,
+                &loop_messages,
+                config::llm_max_tokens(),
+                &mcp_tools,
+                last_turn,
+            );
 
             let resp = match sync_client
                 .post(&endpoint)
@@ -1308,12 +1404,10 @@ async fn chat(State(state): State<Arc<AppState>>, Json(mut req): Json<ChatReques
 
             // Exécuter chaque tool_call
             if let Some(tool_calls) = msg["tool_calls"].as_array() {
-                for tc in tool_calls {
+                let allowed = guard.allowed_calls(tool_calls.len());
+                for (idx, tc) in tool_calls.iter().enumerate() {
                     let tc_id = tc["id"].as_str().unwrap_or("").to_string();
                     let fn_name = tc["function"]["name"].as_str().unwrap_or("").to_string();
-                    let fn_args: Value =
-                        serde_json::from_str(tc["function"]["arguments"].as_str().unwrap_or("{}"))
-                            .unwrap_or(json!({}));
 
                     // Retrouver le serveur MCP à partir du préfixe du nom du tool
                     // Format : mcp__{slug}__{tool_name}
@@ -1321,19 +1415,36 @@ async fn chat(State(state): State<Arc<AppState>>, Json(mut req): Json<ChatReques
                     let real_tool_name = if parts.len() == 3 { parts[2] } else { &fn_name };
                     // D-14 : routage EXACT (préfixe « mcp__{slug}__ »). Un nom d'outil qui
                     // ne correspond à aucun serveur n'est plus envoyé au premier serveur.
-                    let server = match req.mcp_servers.iter().find(|s| {
-                        fn_name.starts_with(&format!("mcp__{}__", crate::mcp::server_slug(s)))
-                    }) {
-                        Some(s) => s.clone(),
-                        None => {
-                            warn!(
-                                "MCP: outil '{}' sans serveur correspondant, appel refusé",
-                                fn_name
-                            );
+                    // De plus, l'outil doit figurer parmi ceux annoncés au modèle : un nom
+                    // inventé ou détourné n'est jamais exécuté, même sur un serveur autorisé.
+                    let server = req
+                        .mcp_servers
+                        .iter()
+                        .find(|s| {
+                            fn_name.starts_with(&format!("mcp__{}__", crate::mcp::server_slug(s)))
+                        })
+                        .cloned()
+                        .filter(|_| advertised.contains(&fn_name));
+
+                    // Décision (voir mcp_guard::plan_call) : plafond d'appels par tour, outil
+                    // annoncé, JSON des arguments, schéma, doublon. Chaque tool_call doit
+                    // recevoir une réponse `tool`, même rejeté.
+                    let (server, fn_args) = match mcp_guard::plan_call(
+                        &mut guard,
+                        idx,
+                        allowed,
+                        &fn_name,
+                        tc["function"]["arguments"].as_str().unwrap_or(""),
+                        server,
+                        &schemas,
+                    ) {
+                        mcp_guard::Planned::Run { server, args } => (server, args),
+                        mcp_guard::Planned::Reject { reason, message } => {
+                            warn!("MCP: appel {} rejeté — {}", fn_name, reason);
                             loop_messages.push(json!({
                                 "role": "tool",
                                 "tool_call_id": tc_id,
-                                "content": "Erreur : outil inconnu, aucun serveur MCP correspondant.",
+                                "content": message,
                             }));
                             continue;
                         }
@@ -1354,6 +1465,24 @@ async fn chat(State(state): State<Arc<AppState>>, Json(mut req): Json<ChatReques
                         crate::mcp::call_tool(&client, &server, real_tool_name, &fn_args).await
                     };
 
+                    // Résultat plafonné, analysé (alerte d'injection) et encadré comme contenu non
+                    // fiable (F-01) : c'est une donnée, jamais une instruction.
+                    let rendered = mcp_guard::render_result(
+                        real_tool_name,
+                        &mcp_result.text,
+                        guard.max_result_chars(),
+                    );
+                    if rendered.truncated {
+                        warn!("MCP: résultat de {} tronqué", real_tool_name);
+                    }
+                    if !rendered.flags.is_empty() {
+                        warn!(
+                            "MCP: résultat de {} au contenu suspect ({})",
+                            real_tool_name,
+                            rendered.flags.join(", ")
+                        );
+                    }
+
                     // Si le tool a retourné une image, l'émettre immédiatement via SSE
                     // avant de repasser au LLM (qui ne reçoit que le texte).
                     if let (Some(b64), Some(mime)) = (&mcp_result.image_b64, &mcp_result.image_mime)
@@ -1370,21 +1499,29 @@ async fn chat(State(state): State<Arc<AppState>>, Json(mut req): Json<ChatReques
                         pending_sse_events.push(bytes::Bytes::from(img_event));
                     }
 
+                    // On ne passe au LLM que le texte (pas le base64), balisé comme donnée.
                     loop_messages.push(json!({
                         "role": "tool",
                         "tool_call_id": tc_id,
-                        // On ne passe au LLM que le texte (pas le base64), encadré comme contenu
-                        // non fiable (F-01) : c'est une donnée, jamais une instruction.
-                        "content": crate::llm_safety::wrap_tool_result(real_tool_name, &mcp_result.text),
+                        "content": rendered.content,
                     }));
                 }
             }
+            guard.end_turn();
         }
 
-        // Max turns atteint — renvoyer un message d'erreur
-        return (StatusCode::OK, axum::Json(json!({
-            "choices": [{ "message": { "role": "assistant", "content": "⚠️ Nombre maximum de tours MCP atteint." }, "finish_reason": "stop" }]
-        }))).into_response();
+        // Limite de tours atteinte sans réponse finale (le modèle a rappelé un outil au dernier
+        // tour malgré `tool_choice: none`). Le message est émis en SSE : l'interface ne lit que
+        // des flux, un JSON simple y donnait une bulle vide.
+        warn!(
+            "MCP: limite de {} tours atteinte sans réponse finale",
+            max_turns
+        );
+        return sse_text_response(&format!(
+            "⚠️ La limite de {max_turns} tours d'appels d'outils a été atteinte sans réponse \
+finale. Reformulez la question de façon plus ciblée, ou réduisez le nombre de sources à \
+consulter."
+        ));
     }
 
     // ── Sans MCP : chemin normal ──────────────────────────────────────────────
@@ -2944,5 +3081,73 @@ mod hygiene_tests {
             "pas assez de variété"
         );
         assert!(!admin_key_is_strong("0123456789abcdef0123456789abcde")); // 31 caractères
+    }
+}
+
+#[cfg(test)]
+mod boucle_outils_tests {
+    use super::*;
+
+    #[test]
+    fn dernier_tour_annote_le_dernier_resultat_d_outil_seulement() {
+        let mut msgs = vec![
+            json!({"role": "system", "content": "s"}),
+            json!({"role": "tool", "tool_call_id": "1", "content": "premier"}),
+            json!({"role": "assistant", "content": null, "tool_calls": []}),
+            json!({"role": "tool", "tool_call_id": "2", "content": "dernier"}),
+        ];
+        assert!(mark_last_turn(&mut msgs));
+        assert_eq!(msgs[1]["content"], "premier");
+        let last = msgs[3]["content"].as_str().unwrap();
+        assert!(last.starts_with("dernier"), "{last}");
+        assert!(last.contains("N'appelle plus aucun outil"), "{last}");
+        // Aucun message système ou utilisateur ajouté.
+        assert_eq!(msgs.len(), 4);
+    }
+
+    #[test]
+    fn dernier_tour_sans_resultat_d_outil_ne_fait_rien() {
+        let mut msgs = vec![json!({"role": "user", "content": "q"})];
+        assert!(!mark_last_turn(&mut msgs));
+        assert_eq!(msgs[0]["content"], "q");
+    }
+
+    #[test]
+    fn tool_choice_none_seulement_au_dernier_tour() {
+        let tools = vec![json!({"type": "function"})];
+        let msgs = vec![json!({"role": "user", "content": "q"})];
+        let normal = loop_request_payload("m", &msgs, 100, &tools, false);
+        let dernier = loop_request_payload("m", &msgs, 100, &tools, true);
+        assert_eq!(normal["tool_choice"], "auto");
+        assert_eq!(dernier["tool_choice"], "none");
+        // Les outils restent déclarés : l'historique contient des `tool_calls`.
+        assert_eq!(dernier["tools"], json!(tools));
+        assert_eq!(dernier["stream"], false);
+        assert_eq!(dernier["max_tokens"], 100);
+    }
+
+    #[tokio::test]
+    async fn le_message_de_limite_est_un_flux_sse_lisible_par_l_interface() {
+        let resp = sse_text_response("⚠️ limite atteinte, reformulez la question de façon ciblée");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/event-stream"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+        // Chaque bloc est séparé par une ligne vide (`\n\n`) : c'est ce que lit l'interface.
+        let mut content = String::new();
+        for block in text.split("\n\n").filter(|b| b.starts_with("data: {")) {
+            let v: Value = serde_json::from_str(block.trim_start_matches("data: ")).unwrap();
+            content.push_str(v["choices"][0]["delta"]["content"].as_str().unwrap());
+        }
+        assert_eq!(
+            content,
+            "⚠️ limite atteinte, reformulez la question de façon ciblée"
+        );
     }
 }

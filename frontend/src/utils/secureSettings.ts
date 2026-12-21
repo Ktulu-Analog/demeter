@@ -18,6 +18,7 @@
 // ============================================================================
 
 import type { Settings } from '../components/Modals';
+import { getInvoke } from '../tauriBridge';
 
 /** Champs de Settings stockés dans le trousseau. */
 export const SECRET_FIELDS = [
@@ -34,9 +35,7 @@ export type SecretPart = Partial<Pick<Settings, SecretField>>;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const invoke = (): ((cmd: string, args?: any) => Promise<any>) | undefined => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const w = window as any;
-  return w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke;
+  return getInvoke();
 };
 
 export const hasKeychain = (): boolean => typeof invoke() === 'function';

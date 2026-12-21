@@ -19,6 +19,7 @@ import {
   AlignmentType, ShadingType, ImageRun,
 } from 'docx';
 import { parseEChartsOption, mergeEChartsOption } from './text';
+import { isTauriRuntime, saveBytesWithDialog } from '../tauriBridge';
 
 const COLOR_H1      = '1a1a2e';
 const COLOR_H2      = '16213e';
@@ -71,14 +72,6 @@ async function renderEChartsToImage(codeContent: string): Promise<Uint8Array> {
     return imgData;
   } finally {
     document.body.removeChild(wrapper);
-  }
-}
-
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: {
-      invoke: <T>(cmd: string, payload?: unknown) => Promise<T>;
-    };
   }
 }
 
@@ -238,19 +231,14 @@ export async function generateDocx(markdownContent: string, filename?: string): 
 
   const blob = await Packer.toBlob(doc);
 
-  // Tauri v2 save dialog
-  if (window.__TAURI_INTERNALS__) {
+  // Application Tauri : boîte de dialogue « Enregistrer sous » puis écriture du fichier choisi
+  if (isTauriRuntime()) {
     try {
-      const invoke = window.__TAURI_INTERNALS__.invoke;
-      const savePath = await invoke<string | null>('plugin:dialog|save', {
-        payload: { defaultPath: filename || 'document.docx', filters: [{ name: 'Word Document', extensions: ['docx'] }] },
-      });
-      if (savePath) {
-        const arrayBuffer = await blob.arrayBuffer();
-        const bytes = Array.from(new Uint8Array(arrayBuffer));
-        await invoke('plugin:fs|write_file', { payload: { path: savePath, data: bytes } });
-      }
-      return;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await saveBytesWithDialog(bytes, filename || 'document.docx', [
+        { name: 'Word Document', extensions: ['docx'] },
+      ]);
+      return; // enregistré, ou annulé par l'utilisateur
     } catch (e) {
       console.warn('Tauri save failed, falling back to browser download', e);
     }

@@ -7,6 +7,49 @@ et ce projet adhère au [Versioning Sémantique](https://semver.org/lang/fr/).
 
 ---
 
+## [2.4.8] — 2026-12-21
+
+### Sécurité
+
+- **Boucle d'outils MCP** (`mcp_guard.rs`, en complément de `llm_safety.rs`) : un appel identique (même outil, mêmes
+  arguments) n'est plus rejoué ; au plus `MCP_MAX_CALLS_PER_TURN` appels (défaut 4) sont traités par tour ; la boucle
+  passe en « dernier tour » (sans outil) après `MCP_BUDGET_SECS` secondes (défaut 180, 0 = sans budget) ou après deux
+  tours sans appel nouveau, en plus de la limite `MCP_MAX_TURNS` ; les résultats d'outils sont plafonnés
+  (`MCP_MAX_RESULT_CHARS`, défaut 60000, avec marqueur de troncature) avant d'être encadrés par `<tool_result>` ; une
+  détection heuristique d'injection journalise et signale au modèle les formulations suspectes.
+- **Outils appelés par le modèle** : un outil n'est exécuté que s'il figure parmi ceux annoncés au modèle (le routage par
+  préfixe de serveur ne vérifiait pas le nom de l'outil lui-même) ; un JSON d'arguments invalide n'est plus remplacé par
+  `{}` ; les arguments sont validés contre le schéma de l'outil (paramètres requis, inconnus, type, énumération) et
+  rejetés avec un message au modèle.
+- **Surface Tauri** : `withGlobalTauri` est désactivé (plus d'objet global `window.__TAURI__` : un script injecté ne
+  peut plus appeler librement toutes les commandes) ; le frontend passe par `@tauri-apps/api` (`tauriBridge.ts`) ;
+  permissions `fs:allow-write` et `fs:allow-write-text-file` retirées (jamais appelées par l'interface).
+- **SVG** : seconde passe DOMPurify (profil SVG) après le sanitiseur par liste blanche, en défense en profondeur ;
+  nouveaux tests unitaires (Vitest, jsdom) avec une vingtaine de charges hostiles, exécutés par la CI (`npm test`).
+- **Distribution** : les releases sont désormais créées en **brouillon** (`releaseDraft: true`) : rien n'est public
+  tant que le mainteneur n'a pas contrôlé les installeurs et cliqué sur « Publish release » ; la release joint les
+  sommes SHA-256 des installeurs (`SHA256SUMS-<plateforme>.txt`) et une attestation de provenance GitHub ; les tests
+  frontend s'exécutent avant la construction.
+- **Cache de la CI et de la release** : la clé de cache Cargo inclut désormais l'image du runner et la version de
+  rustc, et `restore-keys` ne reprend plus un cache d'une autre image ni d'un autre compilateur (un cache périmé peut
+  provoquer un SIGSEGV à la fin de `cargo test`). Incrémenter `v2` dans les clés vide tous les caches.
+- **Dépendances frontend** : `npm audit fix` corrige DOMPurify (sévérité haute, apporté par Mermaid : l'audit de
+  production `--audit-level=high` échouait), `vite` (GHSA-p4f5-76q4-ffq7, serveur de développement exposé au réseau ;
+  sans effet sur l'application construite) et `fast-uri` ; `jsdom` 28 et `vitest` pour les tests.
+
+### Corrigé
+
+- **Limite de tours d'outils** : au dernier tour le modèle conclut avec ce qu'il a récupéré (`tool_choice: none`, consigne
+  ajoutée au dernier résultat d'outil) ; si malgré cela il rappelle un outil, le message de limite est émis en SSE (un
+  JSON simple donnait une bulle vide dans l'interface).
+- **Export Word (.docx) depuis l'application** : la boîte de dialogue « Enregistrer sous » était appelée avec un paramètre
+  `payload` alors que le plugin dialog attend `options`, et l'écriture passait un objet JSON à `plugin:fs|write_file` qui
+  attend le chemin dans un en-tête et le contenu en corps brut, sans la permission `fs:allow-write-file` ; l'export
+  retombait donc sur un téléchargement navigateur. Les appels passent par `tauriBridge.ts` (`saveDialog`,
+  `saveBytesWithDialog`), avec test du protocole. La permission ne porte que sur le fichier choisi dans la boîte de dialogue.
+
+---
+
 ## [2.4.7] — 2026-10-16
 
 ### Corrigé

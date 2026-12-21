@@ -129,6 +129,21 @@ pub fn mcp_max_turns() -> usize {
     env_usize("MCP_MAX_TURNS", 12)
 }
 
+/// Nombre maximum d'appels d'outils traités par tour de boucle (défaut : 4).
+pub fn mcp_max_calls_per_turn() -> usize {
+    env_usize("MCP_MAX_CALLS_PER_TURN", 4)
+}
+
+/// Taille maximum (en caractères) d'un résultat d'outil rejoué au modèle (défaut : 60000).
+pub fn mcp_max_result_chars() -> usize {
+    env_usize("MCP_MAX_RESULT_CHARS", 60_000)
+}
+
+/// Budget de temps total de la boucle d'outils, en secondes (défaut : 180 ; 0 = sans budget).
+pub fn mcp_budget_secs() -> u64 {
+    env_u64("MCP_BUDGET_SECS", 180)
+}
+
 /// Taille maximum en bytes du premier message utilisateur pour le titrage (défaut : 1200).
 pub fn title_truncate_user() -> usize {
     env_usize("TITLE_TRUNCATE_USER", 1200)

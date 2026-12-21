@@ -37,6 +37,7 @@ import { IngestionModal } from './components/IngestionModal';
 import { AudioTranscriptionModal } from './components/AudioTranscriptionModal';
 import { CompareModeView } from './components/CompareMode';
 import './CompareMode.css';
+import { getInvoke, openExternal } from './tauriBridge';
 import { API_BASE, IMAGE_MIME, IMAGE_EXTS, DOC_EXTS, MIME_TO_EXT, HISTORY_ITEMS } from './constants';
 
 const DEFAULT_EXTRA_MODELS = [
@@ -133,7 +134,7 @@ function AppInner() {
       } catch { /* JWT illisible — on laisse le backend gérer */ }
     }
 
-    return (window as any).__TAURI__?.core?.invoke('init_credentials', {
+    return getInvoke()?.<void>('init_credentials', {
       payload: {
         endpoint:                 s.endpoint,
         bearer:                   s.bearer,
@@ -334,7 +335,7 @@ function AppInner() {
 
   // Intercepte tous les clics sur liens externes et les ouvre via le shell Tauri
   // (la webview Tauri n'ouvre pas les liens target="_blank" nativement)
-  // Utilise window.__TAURI__ injecté globalement (withGlobalTauri: true dans tauri.conf.json)
+  // Passe par tauriBridge (withGlobalTauri est désactivé : pas de window.__TAURI__ global)
   useEffect(() => {
     const handleLinkClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
@@ -344,13 +345,7 @@ function AppInner() {
       if (!href || href.startsWith('#') || href.startsWith('javascript')) return;
       if (/^https?:\/\//.test(href) || /^mailto:/.test(href)) {
         e.preventDefault();
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const tauri = (window as any).__TAURI__;
-        if (tauri?.shell?.open) {
-          tauri.shell.open(href).catch(console.error);
-        } else if (tauri?.opener?.open) {
-          tauri.opener.open(href).catch(console.error);
-        }
+        openExternal(href).catch(console.error);
       }
     };
     document.addEventListener('click', handleLinkClick, true);

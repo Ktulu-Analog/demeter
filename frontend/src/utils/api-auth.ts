@@ -17,6 +17,7 @@
 // ============================================================================
 
 import { API_BASE } from '../constants';
+import { getInvoke } from '../tauriBridge';
 
 const TOKEN_HEADER = 'X-Demeter-Token';
 
@@ -25,11 +26,9 @@ let tokenPromise: Promise<string> | null = null;
 function loadToken(): Promise<string> {
   if (!tokenPromise) {
     tokenPromise = (async () => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const w = window as any;
-      const invoke = w.__TAURI__?.core?.invoke ?? w.__TAURI_INTERNALS__?.invoke;
-      if (typeof invoke === 'function') {
-        return (await invoke('get_api_token')) as string;
+      const invoke = getInvoke();
+      if (invoke) {
+        return await invoke<string>('get_api_token');
       }
       return (import.meta.env.VITE_DEMETER_API_TOKEN as string | undefined) ?? '';
     })().catch((e) => {

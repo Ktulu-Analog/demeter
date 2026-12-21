@@ -15,6 +15,11 @@
 // n'est pas explicitement autorisé est supprimé.
 // ============================================================================
 
+import createDOMPurify from 'dompurify';
+
+// Instance dédiée (les réglages ci-dessous ne touchent aucune autre utilisation de DOMPurify).
+const purify = createDOMPurify(window);
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 // Éléments autorisés (minuscules). Absents volontairement : script, style,
@@ -118,5 +123,17 @@ export function sanitizeSvgMarkup(raw: string): string {
   sanitizeNode(root);
   // Nécessaire pour que le SVG reste valide une fois téléchargé / copié seul.
   root.setAttribute('xmlns', SVG_NS);
-  return root.outerHTML;
+  // Seconde passe : DOMPurify (profil SVG), en défense en profondeur. `use` reste permis (le
+  // parcours ci-dessus a déjà réduit ses href aux ancres locales) ; les éléments d'animation,
+  // `foreignObject`, `a` et `image` restent interdits.
+  const cleaned = String(
+    purify.sanitize(root.outerHTML, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      ADD_TAGS: ['use'],
+      ADD_ATTR: ['fr', 'spacing'], // rares mais autorisés par la liste blanche ci-dessus
+      FORBID_TAGS: ['a', 'image', 'foreignObject', 'animate', 'animateMotion', 'animateTransform', 'set', 'script', 'iframe'],
+    }),
+  );
+  if (!cleaned) throw new Error('Aucun élément <svg> valide');
+  return cleaned;
 }

@@ -41,6 +41,13 @@ else
   fail "Erreurs TypeScript à corriger"
 fi
 
+step "[frontend] npm test"
+if (cd frontend && npm test); then
+  ok "Tests frontend OK"
+else
+  fail "Des tests frontend échouent"
+fi
+
 step "[frontend] npm run build"
 if (cd frontend && npm run build); then
   ok "Build frontend OK"

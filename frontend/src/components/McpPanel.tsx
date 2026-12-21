@@ -15,6 +15,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { API_BASE } from '../constants';
 import type { Settings, StdioServerInfo } from './Modals';
 import { McpConsentDialog } from './McpConsentDialog';
+import { isTauriRuntime, openDirectoryDialog } from '../tauriBridge';
 import {
   ConsentEntry, entryFor, isConsented, stdioKey, stdioId, isStdioKey,
   trustStdioServer, untrustStdioServer, withConsent, withoutConsent,
@@ -124,13 +125,11 @@ export function McpPanel({ settings, onSave, onClose }: McpPanelProps) {
   };
 
   const chooseDirectory = async () => {
-    const dialog = (window as any).__TAURI__?.dialog;
-    if (!dialog?.open) {
+    if (!isTauriRuntime()) {
       alert("Le sélecteur de dossier n'est disponible que dans l'application desktop Demeter.");
       return;
     }
-    const picked = await dialog.open({ directory: true, multiple: false, title: 'Dossier de vos serveurs MCP' });
-    const path = Array.isArray(picked) ? picked[0] : picked;
+    const path = await openDirectoryDialog('Dossier de vos serveurs MCP');
     if (!path) return;
     await persist({ ...form, mcp_dir: path });
     await refreshDiscovered();

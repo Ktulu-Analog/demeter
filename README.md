@@ -137,6 +137,36 @@ Les installateurs sont générés dans `src-tauri/target/release/bundle/` :
 - macOS : `.dmg`
 - Windows : `.msi` + `.exe`
 
+### Publier une release
+
+Pousser un tag `vX.Y.Z` déclenche `.github/workflows/release.yml` : il construit les installateurs Linux et Windows
+et crée un **brouillon** de release. Rien n'est public tant que vous ne cliquez pas sur « Publish release ».
+
+1. Mettre à jour la version (`package.json`, `frontend/package.json` et son `package-lock.json`,
+   `src-tauri/Cargo.toml` et `Cargo.lock`, `src-tauri/tauri.conf.json`, l'écran « À propos » de
+   `frontend/src/components/Modals.tsx`) et dater la section du `CHANGELOG.md`.
+2. Pour un essai de la chaîne, tagger d'abord `vX.Y.Z-rc1` (le workflow l'accepte, le brouillon n'est pas publié).
+3. Sur le brouillon : vérifier la présence des installateurs, de `SHA256SUMS-linux.txt` et
+   `SHA256SUMS-windows.txt`, et que l'étape « Attestation de provenance » est verte (orange : l'attestation n'a pas
+   pu être créée, par exemple dépôt privé ; la release reste valable, sans provenance vérifiable).
+4. Installer l'application sur une machine propre et la tester, puis publier.
+
+Si le workflow doit être relancé, supprimer d'abord du brouillon les fichiers `SHA256SUMS-*.txt` déjà joints
+(un fichier du même nom ferait échouer l'envoi).
+
+### Vérifier un téléchargement
+
+```bash
+# Somme de contrôle (Linux)
+sha256sum -c SHA256SUMS-linux.txt --ignore-missing
+
+# Provenance : prouve que le fichier a été produit par le workflow de ce dépôt (GitHub CLI)
+gh attestation verify <fichier> --repo Ktulu-Analog/demeter
+```
+
+Sous Windows (PowerShell), comparer `Get-FileHash .\<installateur> -Algorithm SHA256` avec la ligne correspondante de
+`SHA256SUMS-windows.txt`.
+
 ---
 
 ## Configuration

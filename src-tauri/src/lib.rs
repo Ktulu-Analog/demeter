@@ -23,6 +23,7 @@ mod extract;
 mod image_fetch;
 mod llm_safety;
 mod mcp;
+mod mcp_guard;
 mod mcp_pack;
 mod mcp_stdio;
 mod models;
