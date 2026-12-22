@@ -45,7 +45,7 @@ runs:
         case "$RUNNER_OS" in
           Linux)   tar xzf "$F"; BIN="$PWD/minisign-linux/$A" ;;
           macOS)   unzip -oq "$F"; chmod +x minisign; BIN="$PWD" ;;
-          Windows) unzip -oq "$F"; BIN="$(cygpath -w "$PWD/minisign-win64/$A")" ;;
+          Windows) "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$F"; BIN="$(cygpath -w "$PWD/minisign-win64/$A")" ;;
         esac
         echo "$BIN" >> "$GITHUB_PATH"
 

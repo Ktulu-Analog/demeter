@@ -140,7 +140,12 @@ fi
 echo "📂 Déballage dans $DEST"
 rm -rf "$DEST"
 mkdir -p "$DEST"
-unzip -q "$TMP_DIR/${ARCHIVE}" -d "$DEST"
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q "$TMP_DIR/${ARCHIVE}" -d "$DEST"
+else
+  # Runner Windows sans unzip : le tar.exe de Windows (bsdtar) lit les archives zip.
+  "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$TMP_DIR/${ARCHIVE}")" -C "$(cygpath -w "$DEST")"
+fi
 
 # Trace la version installée — relue par Demeter au runtime pour proposer
 # une mise à jour si une version plus récente est disponible (panel MCP).
